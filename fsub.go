@@ -66,6 +66,16 @@ func fetchInviteLink(b *gotgbot.Bot, chatID int64) (string, error) {
 		// public channel: no invite link needed, the username link works
 		link = "https://t.me/" + chat.Username
 	}
+	if link == "" {
+		// private channel: ask Telegram for an invite link (the bot needs the
+		// "Invite users via link" admin right)
+		exported, expErr := b.ExportChatInviteLink(chatID, nil)
+		if expErr != nil {
+			log.Printf("Error exporting invite link: %s", expErr)
+		} else {
+			link = exported
+		}
+	}
 
 	if link != "" {
 		chatInviteLinks[chatID] = link

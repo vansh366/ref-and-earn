@@ -30,8 +30,7 @@ func money(v float64) string {
 
 // greeting changes with the time of day in India (IST).
 func greeting() string {
-	ist := time.FixedZone("IST", 5*3600+1800)
-	hour := time.Now().In(ist).Hour()
+	hour := time.Now().In(istLoc).Hour()
 	switch {
 	case hour >= 5 && hour < 12:
 		return "Good Morning 🌅"
@@ -49,7 +48,7 @@ func referLink(b *gotgbot.Bot, userID int64) string {
 }
 
 func shareURL(b *gotgbot.Bot, userID int64) string {
-	text := fmt.Sprintf("🎁 Is bot se paise kamao! Mere link se join karo aur %s joining bonus pao 👇", money(JoiningBonus))
+	text := fmt.Sprintf("🎁 Earn money with this bot! Join using my link and get a %s joining bonus 👇", money(getBonus()))
 	return fmt.Sprintf("https://t.me/share/url?url=%s&text=%s", url.QueryEscape(referLink(b, userID)), url.QueryEscape(text))
 }
 
@@ -79,33 +78,33 @@ func mainMenu(b *gotgbot.Bot, userID int64) gotgbot.InlineKeyboardMarkup {
 func welcomeBack(name string, u *User) string {
 	return fmt.Sprintf(
 		"%s, <b>%s</b>! 👋\n"+
-			"Wapas aapka swagat hai.\n\n"+
+			"Welcome back.\n\n"+
 			"💰 <b>Balance:</b> %s\n"+
 			"🤝 <b>Referred Users:</b> %d\n\n"+
-			"🚀 Har refer par <b>%s</b> kamao.\n"+
+			"🚀 Earn <b>%s</b> for every referral.\n"+
 			"💸 Minimum withdrawal: <b>%s</b>",
-		greeting(), html.EscapeString(name), money(u.Balance), len(u.ReferredUsers), money(ReferralReward), money(MinWithdraw))
+		greeting(), html.EscapeString(name), money(u.Balance), len(u.ReferredUsers), money(getReward()), money(getMinWithdraw()))
 }
 
-func welcomeNew(name string) string {
+func welcomeNew(name string, balance float64) string {
 	bonusLine := ""
-	if JoiningBonus > 0 {
-		bonusLine = fmt.Sprintf("🎁 <b>Joining Bonus %s</b> aapke wallet mein add ho gaya hai!\n\n", money(JoiningBonus))
+	if getBonus() > 0 {
+		bonusLine = fmt.Sprintf("🎁 A <b>joining bonus of %s</b> has been added to your wallet!\n\n", money(getBonus()))
 	}
 
 	return fmt.Sprintf(
 		"🎉 %s, <b>%s</b>!\n"+
-			"<b>Refer & Earn Bot</b> mein aapka swagat hai! 🙏\n\n"+
+			"Welcome to the <b>Refer &amp; Earn Bot</b>! 🙏\n\n"+
 			"%s"+
 			"💰 <b>Balance:</b> %s\n"+
 			"🤝 <b>Referred Users:</b> 0\n\n"+
-			"🔗 Apna link dosto ko bhejo aur har refer par <b>%s</b> kamao.\n"+
-			"💸 Minimum withdrawal: <b>%s</b> (UPI se)",
-		greeting(), html.EscapeString(name), bonusLine, money(JoiningBonus), money(ReferralReward), money(MinWithdraw))
+			"🔗 Share your link with friends and earn <b>%s</b> for every referral.\n"+
+			"💸 Minimum withdrawal: <b>%s</b> (via UPI)",
+		greeting(), html.EscapeString(name), bonusLine, money(balance), money(getReward()), money(getMinWithdraw()))
 }
 
 func infoText(u *User) string {
-	upi := "Set nahi hai"
+	upi := "Not set"
 	if u.UPI != "" {
 		upi = html.EscapeString(u.UPI)
 	}
@@ -133,7 +132,7 @@ func start(b *gotgbot.Bot, ctx *ext.Context) error {
 
 	isMember, err := fSub(b, user.Id, userArgs)
 	if err != nil {
-		_, _ = msg.Reply(b, "❌ Kuch gadbad ho gayi. Thodi der baad dobara try karo.", nil)
+		_, _ = msg.Reply(b, "❌ Something went wrong. Please try again in a little while.", nil)
 		return fmt.Errorf("start: %v", err)
 	}
 
@@ -152,11 +151,12 @@ func start(b *gotgbot.Bot, ctx *ext.Context) error {
 	existingUser, err := getUser(user.Id)
 	if err != nil && err.Error() != "mongo: no documents in result" {
 		log.Printf("Failed to fetch user: %v", err)
-		_, _ = msg.Reply(b, "❌ Kuch gadbad ho gayi. Thodi der baad /start dobara dabao.", nil)
+		_, _ = msg.Reply(b, "❌ Something went wrong. Please press /start again in a little while.", nil)
 		return nil
 	}
 
 	if existingUser != nil {
+		updateUserProfile(user.Id, user.FirstName, user.Username)
 		_, _ = msg.Reply(b, welcomeBack(user.FirstName, existingUser), opts)
 		return nil
 	}
@@ -172,40 +172,46 @@ func start(b *gotgbot.Bot, ctx *ext.Context) error {
 		}
 	}
 
+	newUser := User{
+		ID:       user.Id,
+		Name:     user.FirstName,
+		Username: user.Username,
+		Balance:  getBonus(),
+		JoinedAt: time.Now(),
+	}
+
 	if referrerID != 0 {
-		err = referUser(referrerID, user.Id)
+		newUser.Referrer = referrerID
+		err = referUser(newUser)
 		if err != nil {
 			log.Printf("Failed to refer user: %v", err)
-			_, _ = msg.Reply(b, "⚠️ Referral register nahi ho paaya. Dobara /start dabao.", nil)
+			_, _ = msg.Reply(b, "⚠️ Your referral could not be registered. Please press /start again.", nil)
 			return nil
 		}
 
-		_, _ = b.SendMessage(referrerID, fmt.Sprintf(
-			"🎉 <b>Badhai ho! Referral Successful!</b>\n\n"+
-				"👤 <b>%s</b> aapke link se join hua.\n"+
-				"💵 <b>%s</b> aapke wallet mein add ho gaye! 🚀\n\n"+
-				"Aise hi dosto ko refer karte raho.",
-			html.EscapeString(user.FirstName), money(ReferralReward)), &gotgbot.SendMessageOpts{
-			ParseMode: "HTML",
-		})
-
-		err = updateUserBalance(referrerID, ReferralReward)
+		err = updateUserBalance(referrerID, getReward())
 		if err != nil {
 			log.Printf("Failed to update referrer's balance: %v", err)
+		} else {
+			_, _ = b.SendMessage(referrerID, fmt.Sprintf(
+				"🎉 <b>Congratulations! Referral Successful!</b>\n\n"+
+					"👤 <b>%s</b> joined using your link.\n"+
+					"💵 <b>%s</b> has been added to your wallet! 🚀\n\n"+
+					"Keep sharing your link and keep earning.",
+				html.EscapeString(user.FirstName), money(getReward())), &gotgbot.SendMessageOpts{
+				ParseMode: "HTML",
+			})
 		}
 	} else {
-		err = addUser(User{
-			ID:      user.Id,
-			Balance: JoiningBonus,
-		})
+		err = addUser(newUser)
 		if err != nil {
 			log.Printf("Failed to add user: %v", err)
-			_, _ = msg.Reply(b, "❌ Register nahi ho paaya. Thodi der baad /start dobara dabao.", nil)
+			_, _ = msg.Reply(b, "❌ Registration failed. Please press /start again in a little while.", nil)
 			return nil
 		}
 	}
 
-	_, _ = msg.Reply(b, welcomeNew(user.FirstName), opts)
+	_, _ = msg.Reply(b, welcomeNew(user.FirstName, newUser.Balance), opts)
 	return nil
 }
 
@@ -214,25 +220,26 @@ func help(b *gotgbot.Bot, ctx *ext.Context) error {
 	msg := ctx.EffectiveMessage
 
 	text := "<b>🤖 Bot Commands</b>\n\n" +
-		"/start - 🚀 Bot shuru karo\n" +
-		"/help - 📖 Ye help message\n" +
-		"/info - ℹ️ Apni information dekho\n" +
-		"/upi - 🆔 UPI ID set ya change karo\n\n" +
-		"💡 <b>Kaise kamaye?</b>\n" +
-		fmt.Sprintf("1️⃣ <b>Copy Link</b> dabao aur apna link dosto ko bhejo\n"+
-			"2️⃣ Har dost ke join karne par aapko <b>%s</b> milenge\n"+
-			"3️⃣ Dost ko bhi <b>%s</b> joining bonus milta hai\n"+
-			"4️⃣ Balance <b>%s</b> hone par UPI se withdraw karo\n", money(ReferralReward), money(JoiningBonus), money(MinWithdraw))
+		"/start - 🚀 Start the bot\n" +
+		"/help - 📖 Show this help message\n" +
+		"/info - ℹ️ See your information\n" +
+		"/upi - 🆔 Set or change your UPI ID\n\n" +
+		"💡 <b>How to earn?</b>\n" +
+		fmt.Sprintf("1️⃣ Tap <b>Copy Link</b> and send your link to friends\n"+
+			"2️⃣ You get <b>%s</b> for every friend who joins\n"+
+			"3️⃣ Your friend also gets a <b>%s</b> joining bonus\n"+
+			"4️⃣ Withdraw via UPI once your balance reaches <b>%s</b>\n", money(getReward()), money(getBonus()), money(getMinWithdraw()))
 
 	if ctx.EffectiveUser.Id == OwnerID {
 		text += "\n<b>🔸 Owner Commands</b>\n" +
-			"/admin - 🛠 Admin panel (channels add ya remove)\n" +
-			"/addchannel - ➕ Channel ID se add karo\n" +
-			"/add - ➕ Balance add karo\n" +
-			"/remove - ➖ Balance kam karo\n" +
+			"/admin - 🛠 Admin panel (18 options)\n" +
+			"/addchannel &lt;id&gt; - ➕ Add a channel by ID\n" +
+			"/add &lt;user_id&gt; &lt;amount&gt; - ➕ Add balance\n" +
+			"/remove &lt;user_id&gt; &lt;amount&gt; - ➖ Remove balance\n" +
 			"/stats - 📊 Bot statistics\n" +
-			"/broadcast - 📢 Sabko message bhejo\n" +
-			"/info &lt;user_id&gt; - 🔎 Kisi user ki info\n"
+			"/broadcast - 📢 Reply to a message to send it to everyone\n" +
+			"/info &lt;user_id&gt; - 🔎 Info about a user\n" +
+			"/cancel - ❌ Cancel the current admin action\n"
 	}
 
 	_, _ = msg.Reply(b, text, &gotgbot.SendMessageOpts{
@@ -258,7 +265,7 @@ func info(b *gotgbot.Bot, ctx *ext.Context) error {
 
 	userInfo, err := getUser(userID)
 	if err != nil {
-		_, _ = msg.Reply(b, "❌ User nahi mila. Pehle /start dabao.", nil)
+		_, _ = msg.Reply(b, "❌ User not found. Please press /start first.", nil)
 		return nil
 	}
 
@@ -280,7 +287,7 @@ func infoCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	userInfo, err := getUser(user.Id)
 	if err != nil {
 		_, _ = query.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
-			Text:      "❌ User nahi mila. Pehle /start dabao.",
+			Text:      "❌ User not found. Please press /start first.",
 			ShowAlert: true,
 		})
 		return nil
@@ -305,13 +312,13 @@ func walletCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	userInfo, err := getUser(user.Id)
 	if err != nil {
 		_, _ = query.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
-			Text:      "❌ User nahi mila. Pehle /start dabao.",
+			Text:      "❌ User not found. Please press /start first.",
 			ShowAlert: true,
 		})
 		return nil
 	}
 
-	upiText := "Set nahi hai ❌"
+	upiText := "Not set ❌"
 	upiButton := "🆔 Set UPI ID"
 	if userInfo.UPI != "" {
 		upiText = fmt.Sprintf("<code>%s</code>", html.EscapeString(userInfo.UPI))
@@ -336,7 +343,7 @@ func walletCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 			"🤝 <b>Referred Users:</b> %d\n"+
 			"🆔 <b>UPI ID:</b> %s\n\n"+
 			"💸 Minimum withdrawal: <b>%s</b>",
-		money(userInfo.Balance), len(userInfo.ReferredUsers), upiText, money(MinWithdraw))
+		money(userInfo.Balance), len(userInfo.ReferredUsers), upiText, money(getMinWithdraw()))
 
 	_, _ = query.Answer(b, nil)
 	_, _, _ = msg.EditText(b, response, &gotgbot.EditMessageTextOpts{
@@ -355,7 +362,7 @@ func home(b *gotgbot.Bot, ctx *ext.Context) error {
 	existingUser, err := getUser(user.Id)
 	if err != nil {
 		_, _ = query.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
-			Text:      "❌ Pehle /start dabao.",
+			Text:      "❌ Please press /start first.",
 			ShowAlert: true,
 		})
 		return nil
@@ -375,16 +382,16 @@ func copyLink(b *gotgbot.Bot, ctx *ext.Context) error {
 	user := ctx.EffectiveUser
 
 	_, _ = query.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
-		Text: "Link neeche bhej diya hai 👇",
+		Text: "Link sent below 👇",
 	})
 
 	text := fmt.Sprintf(
-		"🔗 <b>Aapka Referral Link</b>\n\n"+
+		"🔗 <b>Your Referral Link</b>\n\n"+
 			"<code>%s</code>\n\n"+
-			"👆 Link par tap karo, copy ho jaayega. Phir dosto ko bhejo.\n\n"+
-			"💰 Har dost ke join karne par aapko <b>%s</b> milenge.\n"+
-			"🎁 Dost ko bhi <b>%s</b> joining bonus milega.",
-		referLink(b, user.Id), money(ReferralReward), money(JoiningBonus))
+			"👆 Tap the link to copy it, then send it to your friends.\n\n"+
+			"💰 You earn <b>%s</b> for every friend who joins.\n"+
+			"🎁 Your friend also gets a <b>%s</b> joining bonus.",
+		referLink(b, user.Id), money(getReward()), money(getBonus()))
 
 	_, err := b.SendMessage(user.Id, text, &gotgbot.SendMessageOpts{
 		ParseMode: "HTML",
@@ -414,7 +421,7 @@ func setUPI(b *gotgbot.Bot, ctx *ext.Context) error {
 
 	if _, err := getUser(user.Id); err != nil {
 		_, _ = query.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
-			Text:      "❌ User nahi mila. Pehle /start dabao.",
+			Text:      "❌ User not found. Please press /start first.",
 			ShowAlert: true,
 		})
 		return handlers.EndConversation()
@@ -423,14 +430,14 @@ func setUPI(b *gotgbot.Bot, ctx *ext.Context) error {
 	_, _ = query.Answer(b, nil)
 
 	_, _, err := msg.EditText(b,
-		"🆔 <b>UPI ID set karo</b>\n\n"+
-			"Apni UPI ID bhejo, jaise <code>name@okaxis</code> ya <code>9876543210@ybl</code>.\n\n"+
-			"⚠️ Dhyan se likhna, payment isi UPI ID par aayega.\n"+
-			"Cancel karne ke liye /cancel dabao.",
+		"🆔 <b>Set your UPI ID</b>\n\n"+
+			"Send your UPI ID, for example <code>name@okaxis</code> or <code>9876543210@ybl</code>.\n\n"+
+			"⚠️ Type it carefully, your payment will be sent to this UPI ID.\n"+
+			"To cancel, press /cancel.",
 		&gotgbot.EditMessageTextOpts{ParseMode: "HTML"})
 	if err != nil {
 		log.Printf("Error while editing message: %v", err)
-		_, _ = msg.Reply(b, "❌ Kuch gadbad ho gayi. Dobara try karo.", nil)
+		_, _ = msg.Reply(b, "❌ Something went wrong. Please try again.", nil)
 		return handlers.EndConversation()
 	}
 
@@ -445,21 +452,21 @@ func setUPIAsk(b *gotgbot.Bot, ctx *ext.Context) error {
 	upi := strings.ToLower(strings.TrimSpace(msg.Text))
 	if !upiRegex.MatchString(upi) {
 		_, _ = msg.Reply(b,
-			"❌ UPI ID sahi nahi lag rahi.\n\n"+
-				"Sahi format: <code>name@bank</code> (jaise <code>rahul@okaxis</code>).\n"+
-				"Dobara bhejo ya /cancel dabao.",
+			"❌ That does not look like a valid UPI ID.\n\n"+
+				"Correct format: <code>name@bank</code> (for example <code>rahul@okaxis</code>).\n"+
+				"Send it again or press /cancel.",
 			&gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return nil
 	}
 
 	if err := updateUserUPI(user.Id, upi); err != nil {
 		log.Printf("Error while setting UPI for user %d: %v", user.Id, err)
-		_, _ = msg.Reply(b, "❌ Kuch gadbad ho gayi. Dobara try karo.", nil)
+		_, _ = msg.Reply(b, "❌ Something went wrong. Please try again.", nil)
 		return handlers.EndConversation()
 	}
 
 	_, _ = msg.Reply(b,
-		fmt.Sprintf("✅ <b>UPI ID save ho gayi!</b>\n\n🆔 <code>%s</code>\n\nAb aap withdraw kar sakte ho.", html.EscapeString(upi)),
+		fmt.Sprintf("✅ <b>UPI ID saved!</b>\n\n🆔 <code>%s</code>\n\nYou can now withdraw.", html.EscapeString(upi)),
 		&gotgbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyMarkup: gotgbot.InlineKeyboardMarkup{
@@ -482,18 +489,18 @@ func setUPICmd(b *gotgbot.Bot, ctx *ext.Context) error {
 
 	userInfo, err := getUser(user.Id)
 	if err != nil {
-		_, _ = msg.Reply(b, "❌ Pehle /start dabao.", nil)
+		_, _ = msg.Reply(b, "❌ Please press /start first.", nil)
 		return nil
 	}
 
 	if len(args) < 1 {
-		current := "Set nahi hai"
+		current := "Not set"
 		if userInfo.UPI != "" {
 			current = fmt.Sprintf("<code>%s</code>", html.EscapeString(userInfo.UPI))
 		}
 		_, _ = msg.Reply(b,
-			"🆔 <b>Aapki UPI ID:</b> "+current+"\n\n"+
-				"Set ya change karne ke liye likho:\n<code>/upi name@bank</code>",
+			"🆔 <b>Your UPI ID:</b> "+current+"\n\n"+
+				"To set or change it, send:\n<code>/upi name@bank</code>",
 			&gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return nil
 	}
@@ -501,19 +508,19 @@ func setUPICmd(b *gotgbot.Bot, ctx *ext.Context) error {
 	upi := strings.ToLower(strings.TrimSpace(args[0]))
 	if !upiRegex.MatchString(upi) {
 		_, _ = msg.Reply(b,
-			"❌ UPI ID sahi nahi lag rahi.\n\nSahi format: <code>/upi name@bank</code>",
+			"❌ That does not look like a valid UPI ID.\n\nCorrect format: <code>/upi name@bank</code>",
 			&gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return nil
 	}
 
 	if err = updateUserUPI(user.Id, upi); err != nil {
 		log.Printf("Error while setting UPI for user %d: %v", user.Id, err)
-		_, _ = msg.Reply(b, "❌ Kuch gadbad ho gayi. Dobara try karo.", nil)
+		_, _ = msg.Reply(b, "❌ Something went wrong. Please try again.", nil)
 		return nil
 	}
 
 	_, _ = msg.Reply(b,
-		fmt.Sprintf("✅ <b>UPI ID save ho gayi!</b>\n\n🆔 <code>%s</code>", html.EscapeString(upi)),
+		fmt.Sprintf("✅ <b>UPI ID saved!</b>\n\n🆔 <code>%s</code>", html.EscapeString(upi)),
 		&gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	return nil
 }
@@ -527,7 +534,15 @@ func withdrawal(b *gotgbot.Bot, ctx *ext.Context) error {
 	userInfo, err := getUser(user.Id)
 	if err != nil {
 		_, _ = query.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
-			Text:      "❌ User nahi mila. Pehle /start dabao.",
+			Text:      "❌ User not found. Please press /start first.",
+			ShowAlert: true,
+		})
+		return nil
+	}
+
+	if !withdrawalsOpen() {
+		_, _ = query.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
+			Text:      "⏸ Withdrawals are temporarily closed. Please try again later.",
 			ShowAlert: true,
 		})
 		return nil
@@ -535,11 +550,11 @@ func withdrawal(b *gotgbot.Bot, ctx *ext.Context) error {
 
 	if userInfo.UPI == "" {
 		_, _ = query.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
-			Text:      "❌ Pehle apni UPI ID set karo.",
+			Text:      "❌ Please set your UPI ID first.",
 			ShowAlert: true,
 		})
 		_, _, _ = msg.EditText(b,
-			"🆔 <b>Pehle apni UPI ID set karo</b>\n\nWithdraw ke liye UPI ID zaroori hai.",
+			"🆔 <b>Set your UPI ID first</b>\n\nA UPI ID is required to withdraw.",
 			&gotgbot.EditMessageTextOpts{
 				ParseMode: "HTML",
 				ReplyMarkup: gotgbot.InlineKeyboardMarkup{
@@ -554,18 +569,18 @@ func withdrawal(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	if userInfo.Balance < MinWithdraw {
-		referrals := int(math.Ceil((MinWithdraw - userInfo.Balance) / ReferralReward))
+	if userInfo.Balance < getMinWithdraw() {
+		referrals := int(math.Ceil((getMinWithdraw() - userInfo.Balance) / getReward()))
 		_, _ = query.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
-			Text:      fmt.Sprintf("❌ Minimum withdrawal %s hai.", money(MinWithdraw)),
+			Text:      fmt.Sprintf("❌ Minimum withdrawal is %s.", money(getMinWithdraw())),
 			ShowAlert: true,
 		})
 		_, _, _ = msg.EditText(b,
-			fmt.Sprintf("❌ <b>Abhi withdraw nahi kar sakte</b>\n\n"+
-				"💰 Aapka balance: <b>%s</b>\n"+
+			fmt.Sprintf("❌ <b>You cannot withdraw yet</b>\n\n"+
+				"💰 Your balance: <b>%s</b>\n"+
 				"💸 Minimum withdrawal: <b>%s</b>\n\n"+
-				"🤝 Bas <b>%d</b> aur refer karo aur withdraw unlock karo! 🚀",
-				money(userInfo.Balance), money(MinWithdraw), referrals),
+				"🤝 Just <b>%d</b> more referral(s) to unlock withdrawal! 🚀",
+				money(userInfo.Balance), money(getMinWithdraw()), referrals),
 			&gotgbot.EditMessageTextOpts{
 				ParseMode: "HTML",
 				ReplyMarkup: gotgbot.InlineKeyboardMarkup{
@@ -587,14 +602,14 @@ func withdrawal(b *gotgbot.Bot, ctx *ext.Context) error {
 		fmt.Sprintf("💸 <b>Withdraw</b>\n\n"+
 			"💰 Balance: <b>%s</b>\n"+
 			"🆔 UPI ID: <code>%s</code>\n\n"+
-			"Kitna amount withdraw karna hai? Number mein bhejo.\n"+
+			"How much do you want to withdraw? Send the amount as a number.\n"+
 			"Minimum <b>%s</b>, maximum <b>%s</b>.\n\n"+
-			"Cancel karne ke liye /cancel dabao.",
-			money(userInfo.Balance), html.EscapeString(userInfo.UPI), money(MinWithdraw), money(userInfo.Balance)),
+			"To cancel, press /cancel.",
+			money(userInfo.Balance), html.EscapeString(userInfo.UPI), money(getMinWithdraw()), money(userInfo.Balance)),
 		&gotgbot.EditMessageTextOpts{ParseMode: "HTML"})
 	if err != nil {
 		log.Printf("Error while editing message: %v", err)
-		_, _ = msg.Reply(b, "❌ Kuch gadbad ho gayi. Dobara try karo.", nil)
+		_, _ = msg.Reply(b, "❌ Something went wrong. Please try again.", nil)
 		return handlers.EndConversation()
 	}
 
@@ -606,49 +621,71 @@ func withdrawalAsk(b *gotgbot.Bot, ctx *ext.Context) error {
 	msg := ctx.EffectiveMessage
 	user := ctx.EffectiveUser
 
+	if !withdrawalsOpen() {
+		_, _ = msg.Reply(b, "⏸ Withdrawals are temporarily closed. Please try again later.", nil)
+		return handlers.EndConversation()
+	}
+
 	text := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(msg.GetText()), "₹"))
 	amount, err := strconv.ParseFloat(text, 64)
 	if err != nil || math.IsNaN(amount) || math.IsInf(amount, 0) {
-		_, _ = msg.Reply(b, "❌ Amount number mein bhejo, jaise 50 ya 75.5\nCancel karne ke liye /cancel dabao.", nil)
+		_, _ = msg.Reply(b, "❌ Send the amount as a number, like 50 or 75.5\nTo cancel, press /cancel.", nil)
 		return handlers.NextConversationState(WITHDRAWAL)
 	}
 	amount = math.Round(amount*100) / 100
 
 	userInfo, err := getUser(user.Id)
 	if err != nil {
-		_, _ = msg.Reply(b, "❌ User nahi mila. Pehle /start dabao.", nil)
+		_, _ = msg.Reply(b, "❌ User not found. Please press /start first.", nil)
 		return handlers.EndConversation()
 	}
 
 	if userInfo.UPI == "" {
-		_, _ = msg.Reply(b, "❌ Pehle apni UPI ID set karo: /upi name@bank", nil)
+		_, _ = msg.Reply(b, "❌ Please set your UPI ID first: /upi name@bank", nil)
 		return handlers.EndConversation()
 	}
 
-	if amount < MinWithdraw {
-		_, _ = msg.Reply(b, fmt.Sprintf("❌ Minimum withdrawal %s hai. Bada amount bhejo ya /cancel dabao.", money(MinWithdraw)), nil)
+	if amount < getMinWithdraw() {
+		_, _ = msg.Reply(b, fmt.Sprintf("❌ Minimum withdrawal is %s. Send a bigger amount or press /cancel.", money(getMinWithdraw())), nil)
 		return handlers.NextConversationState(WITHDRAWAL)
 	}
 
 	if amount > userInfo.Balance {
-		_, _ = msg.Reply(b, fmt.Sprintf("❌ Balance kam hai. Aapka balance %s hai. Chhota amount bhejo ya /cancel dabao.", money(userInfo.Balance)), nil)
+		_, _ = msg.Reply(b, fmt.Sprintf("❌ Not enough balance. Your balance is %s. Send a smaller amount or press /cancel.", money(userInfo.Balance)), nil)
 		return handlers.NextConversationState(WITHDRAWAL)
 	}
 
 	_, err = removeBalance(user.Id, amount)
 	if err != nil {
-		_, _ = msg.Reply(b, "❌ Withdrawal request nahi ho paayi. Thodi der baad dobara try karo.", nil)
+		_, _ = msg.Reply(b, "❌ Your withdrawal request could not be placed. Please try again in a little while.", nil)
 		log.Printf("Failed to remove balance for user %d: %v", user.Id, err)
 		return handlers.EndConversation()
 	}
 
+	w, err := createWithdrawal(Withdrawal{
+		UserID:   user.Id,
+		Name:     user.FirstName,
+		Username: user.Username,
+		Amount:   amount,
+		UPI:      userInfo.UPI,
+	})
+	if err != nil {
+		if refundErr := updateUserBalance(user.Id, amount); refundErr != nil {
+			log.Printf("Failed to refund user %d: %v", user.Id, refundErr)
+		}
+		log.Printf("Failed to save withdrawal for user %d: %v", user.Id, err)
+		_, _ = msg.Reply(b, "❌ Your withdrawal request could not be placed. Your balance is safe. Please try again.", nil)
+		return handlers.EndConversation()
+	}
+
+	hexID := w.ID.Hex()
 	buttons := gotgbot.InlineKeyboardMarkup{
 		InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
 			{
-				{Text: "✅ Mark as Paid", CallbackData: fmt.Sprintf("confirm_withdrawal.%d.%.2f", user.Id, amount)},
+				{Text: "✅ Mark as Paid", CallbackData: "adm:wpay:" + hexID},
 			},
 			{
-				{Text: "❌ Reject & Refund", CallbackData: fmt.Sprintf("reject_withdrawal.%d.%.2f", user.Id, amount)},
+				{Text: "❌ Reject & Refund", CallbackData: "adm:wrej:" + hexID},
 			},
 		},
 	}
@@ -664,25 +701,26 @@ func withdrawalAsk(b *gotgbot.Bot, ctx *ext.Context) error {
 			"🔹 User ID: <code>%d</code>\n"+
 			"💸 Amount: <b>%s</b>\n"+
 			"🆔 UPI ID: <code>%s</code>\n\n"+
-			"Pehle UPI se payment karo, phir <b>Mark as Paid</b> dabao.",
+			"Pay the user by UPI first, then press <b>Mark as Paid</b>.",
 		html.EscapeString(user.FirstName), username, user.Id, money(amount), html.EscapeString(userInfo.UPI))
 
 	_, err = b.SendMessage(LoggerID, loggerMsg, &gotgbot.SendMessageOpts{ReplyMarkup: buttons, ParseMode: "HTML"})
 	if err != nil {
-		// the request never reached the owner, so give the money back
+		// the request never reached the owner, so close it and give the money back
+		_, _ = finishWithdrawal(w.ID, wdRejected)
 		if refundErr := updateUserBalance(user.Id, amount); refundErr != nil {
 			log.Printf("Failed to refund user %d: %v", user.Id, refundErr)
 		}
 		log.Printf("Failed to send withdrawal request to logger: %v", CustomError(err))
-		_, _ = msg.Reply(b, "❌ Withdrawal request bhej nahi paaye. Aapka balance wapas add kar diya gaya hai. Thodi der baad dobara try karo.", nil)
+		_, _ = msg.Reply(b, "❌ Your withdrawal request could not be sent. Your balance has been restored. Please try again in a little while.", nil)
 		return handlers.EndConversation()
 	}
 
 	_, _ = msg.Reply(b,
-		fmt.Sprintf("🎉 <b>Withdrawal request submit ho gayi!</b>\n\n"+
+		fmt.Sprintf("🎉 <b>Withdrawal request submitted!</b>\n\n"+
 			"💸 Amount: <b>%s</b>\n"+
 			"🆔 UPI ID: <code>%s</code>\n\n"+
-			"🕒 Review mein kuch ghante lag sakte hain. Approve hote hi aapko message aa jaayega.",
+			"🕒 Review can take a few hours. You will get a message as soon as it is approved.",
 			money(amount), html.EscapeString(userInfo.UPI)),
 		&gotgbot.SendMessageOpts{
 			ParseMode: "HTML",
@@ -694,7 +732,8 @@ func withdrawalAsk(b *gotgbot.Bot, ctx *ext.Context) error {
 	return handlers.EndConversation()
 }
 
-// parseWithdrawalData reads "<prefix>.<user_id>.<amount>" from a button.
+// parseWithdrawalData reads "<prefix>.<user_id>.<amount>" from an OLD-style button.
+// (New requests use the admin panel buttons; this only keeps old requests working.)
 func parseWithdrawalData(data string) (int64, float64, bool) {
 	parts := strings.Split(data, ".")
 	if len(parts) < 3 {
@@ -715,14 +754,14 @@ func parseWithdrawalData(data string) (int64, float64, bool) {
 	return userID, amount, true
 }
 
-// owner button: confirm_withdrawal.<user_id>.<amount>
+// old owner button: confirm_withdrawal.<user_id>.<amount>
 func confirmWithdrawal(b *gotgbot.Bot, ctx *ext.Context) error {
 	msg := ctx.EffectiveMessage
 	query := ctx.CallbackQuery
 
 	if query.From.Id != OwnerID {
 		_, _ = query.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
-			Text:      "❌ Sirf owner approve kar sakta hai.",
+			Text:      "❌ Only the owner can approve.",
 			ShowAlert: true,
 		})
 		return nil
@@ -741,13 +780,13 @@ func confirmWithdrawal(b *gotgbot.Bot, ctx *ext.Context) error {
 		Text: "✅ Approved",
 	})
 
-	_, _, _ = msg.EditText(b, fmt.Sprintf("✅ Paid: %s user %d ko bhej diye gaye.", money(amount), userID), nil)
+	_, _, _ = msg.EditText(b, fmt.Sprintf("✅ Paid: %s sent to user %d.", money(amount), userID), nil)
 
 	_, err := b.SendMessage(userID, fmt.Sprintf(
 		"🎉 <b>Withdrawal Approved!</b>\n\n"+
-			"✅ Aapki withdrawal request approve ho gayi hai.\n"+
+			"✅ Your withdrawal request has been approved.\n"+
 			"💸 Amount: <b>%s</b>\n\n"+
-			"Humpe bharosa karne ke liye shukriya! 🚀",
+			"Thank you for trusting us! 🚀",
 		money(amount)), &gotgbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyMarkup: gotgbot.InlineKeyboardMarkup{
@@ -755,20 +794,20 @@ func confirmWithdrawal(b *gotgbot.Bot, ctx *ext.Context) error {
 		},
 	})
 	if err != nil {
-		_, _ = msg.Reply(b, "❌ User ko approval message nahi ja paaya. "+CustomError(err).Error(), nil)
+		_, _ = msg.Reply(b, "❌ The approval message could not be sent to the user. "+CustomError(err).Error(), nil)
 	}
 
 	return nil
 }
 
-// owner button: reject_withdrawal.<user_id>.<amount>  (money goes back to the user)
+// old owner button: reject_withdrawal.<user_id>.<amount>  (money goes back to the user)
 func rejectWithdrawal(b *gotgbot.Bot, ctx *ext.Context) error {
 	msg := ctx.EffectiveMessage
 	query := ctx.CallbackQuery
 
 	if query.From.Id != OwnerID {
 		_, _ = query.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
-			Text:      "❌ Sirf owner reject kar sakta hai.",
+			Text:      "❌ Only the owner can reject.",
 			ShowAlert: true,
 		})
 		return nil
@@ -785,7 +824,7 @@ func rejectWithdrawal(b *gotgbot.Bot, ctx *ext.Context) error {
 
 	if err := updateUserBalance(userID, amount); err != nil {
 		_, _ = query.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
-			Text:      "❌ Refund nahi ho paaya. Dobara try karo.",
+			Text:      "❌ Refund failed. Please try again.",
 			ShowAlert: true,
 		})
 		log.Printf("Failed to refund user %d: %v", userID, err)
@@ -793,15 +832,15 @@ func rejectWithdrawal(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	_, _ = query.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
-		Text: "❌ Rejected, refund ho gaya",
+		Text: "❌ Rejected and refunded",
 	})
 
-	_, _, _ = msg.EditText(b, fmt.Sprintf("❌ Rejected: %s user %d ke wallet mein wapas add kar diye gaye.", money(amount), userID), nil)
+	_, _, _ = msg.EditText(b, fmt.Sprintf("❌ Rejected: %s added back to the wallet of user %d.", money(amount), userID), nil)
 
 	_, err := b.SendMessage(userID, fmt.Sprintf(
-		"❌ <b>Withdrawal Reject ho gayi</b>\n\n"+
-			"💸 <b>%s</b> aapke wallet mein wapas add kar diye gaye hain.\n\n"+
-			"Koi dikkat ho to Support se baat karo.",
+		"❌ <b>Withdrawal Rejected</b>\n\n"+
+			"💸 <b>%s</b> has been added back to your wallet.\n\n"+
+			"If you have any questions, please contact Support.",
 		money(amount)), &gotgbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyMarkup: gotgbot.InlineKeyboardMarkup{
@@ -809,7 +848,7 @@ func rejectWithdrawal(b *gotgbot.Bot, ctx *ext.Context) error {
 		},
 	})
 	if err != nil {
-		_, _ = msg.Reply(b, "❌ User ko message nahi ja paaya. "+CustomError(err).Error(), nil)
+		_, _ = msg.Reply(b, "❌ The message could not be sent to the user. "+CustomError(err).Error(), nil)
 	}
 
 	return nil

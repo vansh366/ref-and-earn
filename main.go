@@ -33,9 +33,6 @@ var (
 	OwnerID        int64
 	LoggerID       int64
 	FSubIds        []int64
-	ReferralReward float64
-	JoiningBonus   float64
-	MinWithdraw    float64
 	ctx            = context.TODO()
 	allowedUpdates = []string{"message", "callback_query"}
 )
@@ -66,14 +63,12 @@ func main() {
 		log.Println("FSUB_IDS is empty: add channels from the /admin panel")
 	}
 
-	// Rupees given to the referrer for every successful referral (default 10)
-	ReferralReward = parseReward(os.Getenv("REFERRAL_REWARD"), 10)
+	// Default money settings from .env. Values saved from the admin panel
+	// (stored in MongoDB) take priority over these.
+	defReward := parseReward(os.Getenv("REFERRAL_REWARD"), 10)
+	defBonus := parseAmount(os.Getenv("JOINING_BONUS"), 15)
+	defMin := parseReward(os.Getenv("MIN_WITHDRAW"), 50)
 
-	// Bonus every new user gets when joining (default 15, use 0 to disable)
-	JoiningBonus = parseAmount(os.Getenv("JOINING_BONUS"), 15)
-
-	// Smallest amount a user can withdraw (default 50)
-	MinWithdraw = parseReward(os.Getenv("MIN_WITHDRAW"), 50)
 	MongoDBURI = os.Getenv("MONGO_URI")
 
 	secretToken = os.Getenv("SECRET_TOKEN")
@@ -98,6 +93,11 @@ func main() {
 	db := client.Database("tgreferearn")
 	userColl = db.Collection("users")
 	channelColl = db.Collection("channels")
+	withdrawalColl = db.Collection("withdrawals")
+	settingsColl = db.Collection("settings")
+
+	loadSettings(defReward, defBonus, defMin)
+	loadBanned()
 
 	// channels from .env + channels saved from the /admin panel
 	envFSubIds = append([]int64(nil), FSubIds...)
@@ -127,6 +127,14 @@ func main() {
 		MaxRoutines: ext.DefaultMaxRoutines,
 	})
 
+	// Group -1 runs before everything else: banned users and maintenance mode stop here.
+	dispatcher.AddHandlerToGroup(handlers.NewMessage(func(msg *gotgbot.Message) bool {
+		return msg.From != nil && blockReason(msg.From.Id) != ""
+	}, blockedMessage), -1)
+	dispatcher.AddHandlerToGroup(handlers.NewCallback(func(cq *gotgbot.CallbackQuery) bool {
+		return blockReason(cq.From.Id) != ""
+	}, blockedCallback), -1)
+
 	dispatcher.AddHandler(handlers.NewCommand("start", start))
 	dispatcher.AddHandler(handlers.NewCommand("help", help))
 	dispatcher.AddHandler(handlers.NewCommand("info", info))
@@ -145,10 +153,8 @@ func main() {
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("copylink"), copyLink))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("home"), home))
 
-	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("admhome"), adminHome))
-	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("admstats"), adminStats))
-	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("admch"), adminChannels))
-	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("admrm"), adminRemoveChannel))
+	// every admin panel button starts with "adm:"
+	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("adm:"), adminCallback))
 
 	dispatcher.AddHandler(handlers.NewConversation(
 		[]ext.Handler{handlers.NewCallback(callbackquery.Prefix("withdraw"), withdrawal)},
@@ -174,17 +180,12 @@ func main() {
 		},
 	))
 
-	dispatcher.AddHandler(handlers.NewConversation(
-		[]ext.Handler{handlers.NewCallback(callbackquery.Prefix("admadd"), adminAddStart)},
-		map[string][]ext.Handler{
-			AddChannel: {handlers.NewMessage(onlyInt64, adminAddAsk)},
-		},
-		&handlers.ConversationOpts{
-			Exits:        []ext.Handler{handlers.NewCommand("cancel", cancel)},
-			StateStorage: conversation.NewInMemoryStorage(conversation.KeyStrategySenderAndChat),
-			AllowReEntry: true,
-		},
-	))
+	// /cancel for the admin panel (the conversations above handle it for normal users)
+	dispatcher.AddHandler(handlers.NewCommand("cancel", cancelAdminCmd))
+
+	// channel picked with the "Select Channel" button, and text typed by the owner
+	dispatcher.AddHandler(handlers.NewMessage(chatSharedFilter, onChatShared))
+	dispatcher.AddHandler(handlers.NewMessage(adminInputFilter, adminInput))
 
 	updater := ext.NewUpdater(dispatcher, nil)
 
@@ -229,6 +230,7 @@ func main() {
 	updater.Idle()
 }
 
+// /add <user_id> <amount>
 func addBalance(b *gotgbot.Bot, ctx *ext.Context) error {
 	msg := ctx.EffectiveMessage
 	user := ctx.EffectiveUser
@@ -282,6 +284,7 @@ func addBalance(b *gotgbot.Bot, ctx *ext.Context) error {
 	return nil
 }
 
+// /remove <user_id> <amount>
 func removeBalanceCmd(b *gotgbot.Bot, ctx *ext.Context) error {
 	msg := ctx.EffectiveMessage
 	user := ctx.EffectiveUser
@@ -336,20 +339,21 @@ func removeBalanceCmd(b *gotgbot.Bot, ctx *ext.Context) error {
 	return nil
 }
 
+// /stats
 func stats(b *gotgbot.Bot, ctx *ext.Context) error {
 	msg := ctx.EffectiveMessage
 	user := ctx.EffectiveUser
 	if user.Id != OwnerID {
-		_, _ = msg.Reply(b, "You are not authorized to use this command.", nil)
+		_, _ = msg.Reply(b, "❌ You are not authorized to use this command.", nil)
 		return nil
 	}
 
-	allUser, _ := getAllUsers()
-	text := fmt.Sprintf("Total Users: %d\n\n", len(allUser))
-	_, _ = msg.Reply(b, text, nil)
+	text, markup := statsView()
+	replyInline(b, msg, text, markup)
 	return nil
 }
 
+// /broadcast (reply to the message you want to send)
 func broadcast(b *gotgbot.Bot, ctx *ext.Context) error {
 	msg := ctx.EffectiveMessage
 	if msg.Chat.Type != "private" {
@@ -363,7 +367,7 @@ func broadcast(b *gotgbot.Bot, ctx *ext.Context) error {
 
 	reply := ctx.EffectiveMessage.ReplyToMessage
 	if reply == nil {
-		_, err := ctx.EffectiveMessage.Reply(b, "❌ <b>Reply to a message to broadcast</b>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := ctx.EffectiveMessage.Reply(b, "❌ <b>Reply to a message to broadcast it</b>\n\nTip: the 📣 Broadcast option in /admin lets you send a message and confirm it first.", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		if err != nil {
 			return fmt.Errorf("error while replying to user: %v", err)
 		}
@@ -375,25 +379,9 @@ func broadcast(b *gotgbot.Bot, ctx *ext.Context) error {
 		button.InlineKeyboard = reply.ReplyMarkup.InlineKeyboard
 	}
 
-	users, err := getAllUsers()
-	if err != nil {
-		_, _ = msg.Reply(b, "Error getting users.\n\n"+CustomError(err).Error(), nil)
-		return err
-	}
+	sent, failed := runBroadcast(b, ctx.EffectiveMessage.Chat.Id, reply.MessageId, button)
 
-	successfulBroadcasts := 0
-	for _, u := range users {
-		userId := u.ID
-		_, err = b.CopyMessage(userId, ctx.EffectiveMessage.Chat.Id, reply.MessageId, &gotgbot.CopyMessageOpts{ReplyMarkup: button})
-
-		if err == nil {
-			successfulBroadcasts++
-		}
-
-		time.Sleep(33 * time.Millisecond)
-	}
-
-	_, err = ctx.EffectiveMessage.Reply(b, fmt.Sprintf("✅ <b>Broadcast successfully to %d users</b>", successfulBroadcasts), &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+	_, err := ctx.EffectiveMessage.Reply(b, fmt.Sprintf("✅ <b>Broadcast finished</b>\n\n📬 Delivered: <b>%d</b>\n⚠️ Failed: <b>%d</b>", sent, failed), &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	if err != nil {
 		return err
 	}
@@ -401,19 +389,20 @@ func broadcast(b *gotgbot.Bot, ctx *ext.Context) error {
 	return nil
 }
 
+// /cancel inside the user conversations (withdraw, set UPI)
 func cancel(b *gotgbot.Bot, ctx *ext.Context) error {
 	button := &gotgbot.InlineKeyboardMarkup{
 		InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
 			{
 				{
-					Text:         " Home",
+					Text:         "🏠 Home",
 					CallbackData: "home",
 				},
 			},
 		},
 	}
 
-	_, err := ctx.EffectiveMessage.Reply(b, "❌ <b>Conversation cancelled</b>", &gotgbot.SendMessageOpts{
+	_, err := ctx.EffectiveMessage.Reply(b, "❌ <b>Cancelled</b>", &gotgbot.SendMessageOpts{
 		ParseMode:   "html",
 		ReplyMarkup: button,
 	})
