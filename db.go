@@ -14,6 +14,7 @@ type User struct {
 	Referrer      int64   `bson:"referrer,omitempty" json:"referrer,omitempty"`
 	ReferredUsers []int64 `bson:"referred_users,omitempty" json:"referred_users,omitempty"`
 	AccNo         int64   `bson:"acc_no,omitempty" json:"acc_no,omitempty"`
+	UPI           string  `bson:"upi,omitempty" json:"upi,omitempty"`
 	Balance       float64 `bson:"balance,omitempty" json:"balance,omitempty"`
 }
 
@@ -52,7 +53,7 @@ func referUser(referrerID, newUserID int64) error {
 	newUser := User{
 		ID:       newUserID,
 		Referrer: referrerID,
-		Balance:  0,
+		Balance:  JoiningBonus,
 	}
 
 	err = addUser(newUser)
@@ -135,10 +136,10 @@ func removeBalance(userID int64, amount float64) (float64, error) {
 	return updatedUser.Balance, nil
 }
 
-func updateUserAccNo(userID int64, accNo int64) error {
-	_, err := userColl.UpdateOne(ctx, bson.M{"_id": userID}, bson.M{"$set": bson.M{"acc_no": accNo}})
+func updateUserUPI(userID int64, upi string) error {
+	_, err := userColl.UpdateOne(ctx, bson.M{"_id": userID}, bson.M{"$set": bson.M{"upi": upi}})
 	if err != nil {
-		return fmt.Errorf("failed to update acc_no for user %d: %v", userID, err)
+		return fmt.Errorf("failed to update upi for user %d: %v", userID, err)
 	}
 	return nil
 }

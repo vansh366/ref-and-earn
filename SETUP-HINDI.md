@@ -4,7 +4,12 @@
 - **Admin panel**: bot mein `/admin` bhejo -> Channels -> **Add Channel** / **Remove**. Channels database mein save hote hain, restart ke baad bhi rehte hain
 - 4-5 channels ya jitne chaho add karo. User ko ek hi message mein **sab missing channels ke Join buttons** dikhte hain
 - Channel add karte waqt bot check karta hai ki wo us channel mein **admin** hai ya nahi
-- Referral reward `.env` ke `REFERRAL_REWARD` se set hota hai (default 10 tokens)
+- Paise ab **rupees (₹)** mein hain: har refer par **₹10**, joining bonus **₹15**, minimum withdrawal **₹50**
+  (Railway Variables mein `REFERRAL_REWARD`, `JOINING_BONUS`, `MIN_WITHDRAW` daalke badal sakte ho, na daalo to ye default chalenge)
+- Account number ki jagah **UPI ID** (`/upi name@bank` ya Wallet > Set UPI ID)
+- **Copy Link** button: link tap karke copy hota hai, saath mein Share button bhi
+- Time ke hisaab se greeting (Good Morning / Afternoon / Evening)
+- Withdraw request par owner ko **Mark as Paid** aur **Reject & Refund** buttons milte hain
 - Public channel ka join link ab username se ban jaata hai
 - Original author ki IDs `.env` se hata di gayi hain
 
@@ -22,8 +27,10 @@ MONGO_URI=<Atlas connection string>
 OWNER_ID=<aapki Telegram ID>
 LOGGER_ID=<aapki Telegram ID>
 REFERRAL_REWARD=10
+JOINING_BONUS=15
+MIN_WITHDRAW=50
 ```
-`FSUB_IDS`, `SECRET_TOKEN`, `WEBHOOK_URL`, `PORT` **khali** chhodo. Channels ab bot ke andar se add honge.
+(Last teen lines optional hain.) `FSUB_IDS`, `SECRET_TOKEN`, `WEBHOOK_URL`, `PORT` **khali** chhodo. Channels ab bot ke andar se add honge.
 
 ## Step 3A - Apne computer pe chalao (testing)
 1. Go install karo (go.dev/dl, version 1.23.4 ya naya)
@@ -51,6 +58,6 @@ REFERRAL_REWARD=10
 
 ## Zaroori baatein
 - Token ya Mongo password kisi ko mat bhejo, GitHub pe public mat daalo. Leak ho jaye to BotFather mein `/revoke` karo
-- Withdraw request `LOGGER_ID` wali chat mein aati hai. Payment aapko khud karni hai
+- Withdraw request `LOGGER_ID` wali chat mein aati hai. Pehle UPI se payment karo, phir **Mark as Paid** dabao. Nahi dena ho to **Reject & Refund** dabao
 - Bot kisi channel se hata diya ya admin nahi raha to wo channel check fail hoga aur users ko error aayega. Aise channel ko panel se Remove kar do
 - Bot sirf polling mode mein chalta hai jab `WEBHOOK_URL` khali ho. Railway `PORT` khud set karta hai, usse koi dikkat nahi
